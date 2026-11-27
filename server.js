@@ -1,6 +1,9 @@
 import express from 'express';
-import { getData, getShop, getCategory, getTopDeals, searchShops } from './src/catalog.js';
-import { renderLayout, renderHome, renderAllShops, renderCategories, renderCategory, renderShop, renderSearch, renderStatic, renderCouponPage, render404 } from './src/render.js';
+import { getData, getShop, getCategory, getCoupon, getTopDeals, searchShops } from './src/catalog.js';
+import {
+  renderLayout, renderHome, renderAllShops, renderCategory, renderShop, renderDeal, renderSearch, renderTopDeals,
+  renderNewCoupons, renderMerkliste, renderFaq, renderUeberUns, renderLegal, renderBlackFriday, render404, couponCard
+} from './src/render.js';
 
 const app = express();
 const port = Number(process.env.PORT || 3000);
@@ -9,29 +12,44 @@ const indexable = process.env.ALLOW_INDEXING === 'true';
 
 app.disable('x-powered-by');
 app.set('trust proxy', true);
+app.set('strict routing', true);
 app.use((_req, res, next) => {
   res.set({ 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'strict-origin-when-cross-origin', 'X-Frame-Options': 'SAMEORIGIN' });
   if (!indexable) res.set('X-Robots-Tag', 'noindex, nofollow');
   next();
 });
-app.use(express.static('public', { maxAge: '1h' }));
+app.use(express.static('public', { maxAge: '1h', redirect: false }));
 
-const page = (res, view, status = 200) => res.status(status).set('Cache-Control', 'public, max-age=300').send(renderLayout(view));
-const wrap = (fn) => (req, res, next) => Promise.resolve(fn(req, res)).catch(next);
+const page = (res, view, status = 200) => res.status(status).set('Cache-Control', status === 200 ? 'public, max-age=300' : 'no-store').send(renderLayout(view));
+const wrap = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
+const notFound = (res) => page(res, render404(), 404);
+
+// Alte Pfade und Pfade ohne Schrägstrich am Ende auf die kanonische Form umleiten (wie die Live-Website).
+app.use((req, res, next) => {
+  if (req.method !== 'GET' && req.method !== 'HEAD') return next();
+  const [path, query = ''] = req.originalUrl.split('?');
+  if (path === '/kategorien' || path === '/kategorien/') return res.redirect(301, '/');
+  const skip = path === '/' || path.endsWith('/') || /\.[a-z0-9]+$/i.test(path) || path.startsWith('/go/') || path.startsWith('/api/') || path === '/healthz';
+  if (skip) return next();
+  return res.redirect(301, `${path}/${query ? `?${query}` : ''}`);
+});
 
 app.get('/robots.txt', (_req, res) => {
   res.type('text/plain').send(indexable
-    ? `User-agent: *\nAllow: /\nDisallow: /suche\nSitemap: ${siteUrl}/sitemap.xml\n`
+    ? `User-agent: *\nAllow: /\nDisallow: /go/\nDisallow: /suche/\nDisallow: /merkliste/\nSitemap: ${siteUrl}/sitemap.xml\n`
     : 'User-agent: *\nDisallow: /\n');
 });
 
 app.get('/sitemap.xml', wrap(async (_req, res) => {
-  const { shops, categories } = await getData();
+  const { shops, categories, coupons } = await getData();
   const today = new Date().toISOString().slice(0, 10);
+  const day = (value) => (value ? String(value).slice(0, 10) : today);
   const urls = [
-    ['/', today], ['/alle-shops', today], ['/kategorien', today], ['/top-deals', today], ['/neue-gutscheine', today],
-    ...categories.map((c) => [`/kategorie/${c.slug}`, today]),
-    ...shops.map((s) => [`/shop/${s.slug}`, (s.updated_at || today).slice(0, 10)])
+    ['/', today], ['/top-deals/', today], ['/neue-gutscheine/', today], ['/alle-shops/', today], ['/black-friday/', today],
+    ['/faq/', today], ['/ueber-uns/', today], ['/impressum/', today], ['/datenschutz/', today],
+    ...categories.map((c) => [`/kategorie/${c.slug}/`, today]),
+    ...shops.map((s) => [`/shop/${s.slug}/`, day(s.updated_at)]),
+    ...coupons.filter((c) => c.slug).map((c) => [`/deal/${encodeURIComponent(c.slug)}/`, day(c.updated_at || c.created_at)])
   ];
   const body = urls.map(([path, mod]) => `<url><loc>${siteUrl}${path}</loc><lastmod>${mod}</lastmod></url>`).join('');
   res.type('application/xml').send(`<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${body}</urlset>`);
@@ -39,36 +57,79 @@ app.get('/sitemap.xml', wrap(async (_req, res) => {
 
 app.get('/healthz', wrap(async (_req, res) => {
   const { shops, coupons, loadedAt } = await getData();
-  res.json({ ok: true, shops: shops.length, coupons: coupons.length, loadedAt, source: process.env.SUPABASE_URL ? 'supabase' : 'fallback' });
+  res.json({ ok: true, shops: shops.length, coupons: coupons.length, loadedAt, source: process.env.FIXTURE_FILE ? 'fixture' : process.env.SUPABASE_URL ? 'supabase' : 'fallback' });
+}));
+
+// Weiterleitung zum Shop: Klick zählen (wie live in coupon_clicks), dann zum Affiliate-Link.
+app.get('/go/:id', wrap(async (req, res) => {
+  const { coupons } = await getData();
+  const coupon = coupons.find((c) => String(c.id) === req.params.id);
+  if (!coupon) return notFound(res);
+  const shop = (await getData()).shops.find((s) => s.id === coupon.shop_id);
+  const target = coupon.affiliate_link || shop?.tracking_url || shop?.url;
+  if (!target || !/^https?:\/\//i.test(target)) return notFound(res);
+  const base = (process.env.SUPABASE_URL || '').replace(/\/$/, '');
+  const key = process.env.SUPABASE_ANON_KEY;
+  if (base && key && !process.env.FIXTURE_FILE) {
+    fetch(`${base}/rest/v1/coupon_clicks`, {
+      method: 'POST',
+      headers: { apikey: key, Authorization: `Bearer ${key}`, 'Content-Type': 'application/json', Prefer: 'return=minimal' },
+      body: JSON.stringify({ coupon_id: coupon.id }),
+      signal: AbortSignal.timeout(4000)
+    }).catch(() => {});
+  }
+  res.set({ 'Cache-Control': 'no-store', 'X-Robots-Tag': 'noindex, nofollow' }).redirect(302, target);
+}));
+
+// Merkliste: Karten zu gespeicherten Gutschein-IDs.
+app.get('/api/coupons', wrap(async (req, res) => {
+  const ids = new Set(String(req.query.ids || '').split(',').map((s) => s.trim()).filter(Boolean).slice(0, 100));
+  const { coupons } = await getData();
+  const found = coupons.filter((c) => ids.has(String(c.id)));
+  res.set('Cache-Control', 'no-store').json({ ids: found.map((c) => c.id), html: found.map((c) => couponCard(c)).join('') });
 }));
 
 app.get('/', wrap(async (_req, res) => {
-  const { shops, categories } = await getData();
-  page(res, renderHome({ shops, categories, topDeals: await getTopDeals(12) }));
+  const { shops, categories, coupons } = await getData();
+  page(res, renderHome({ shops, categories, topDeals: await getTopDeals(12), couponCount: coupons.length }));
 }));
-app.get('/alle-shops', wrap(async (_req, res) => page(res, renderAllShops((await getData()).shops))));
-app.get('/kategorien', wrap(async (_req, res) => page(res, renderCategories((await getData()).categories))));
-app.get('/kategorie/:slug', wrap(async (req, res) => {
-  const cat = await getCategory(req.params.slug);
-  return cat ? page(res, renderCategory(cat)) : page(res, render404(), 404);
-}));
-app.get('/shop/:slug', wrap(async (req, res) => {
-  const shop = await getShop(req.params.slug);
-  return shop ? page(res, renderShop(shop, (await getData()).categories)) : page(res, render404(), 404);
-}));
-app.get('/top-deals', wrap(async (_req, res) => page(res, renderCouponPage('top', await getTopDeals(48)))));
-app.get('/neue-gutscheine', wrap(async (_req, res) => {
+app.get('/top-deals/', wrap(async (_req, res) => page(res, renderTopDeals(await getTopDeals(48)))));
+app.get('/neue-gutscheine/', wrap(async (_req, res) => {
   const { coupons } = await getData();
   const latest = [...coupons].sort((a, b) => String(b.created_at || '').localeCompare(String(a.created_at || ''))).slice(0, 48);
-  page(res, renderCouponPage('neu', latest));
+  page(res, renderNewCoupons(latest));
 }));
-app.get('/suche', wrap(async (req, res) => {
+app.get('/alle-shops/', wrap(async (_req, res) => page(res, renderAllShops((await getData()).shops))));
+app.get('/kategorie/:slug/', wrap(async (req, res) => {
+  const cat = await getCategory(req.params.slug);
+  return cat ? page(res, renderCategory(cat, (await getData()).categories)) : notFound(res);
+}));
+app.get('/shop/:slug/', wrap(async (req, res) => {
+  const shop = await getShop(req.params.slug);
+  return shop ? page(res, renderShop(shop, await getData())) : notFound(res);
+}));
+app.get('/deal/:slug/', wrap(async (req, res) => {
+  const coupon = await getCoupon(req.params.slug);
+  return coupon ? page(res, renderDeal(coupon, await getData())) : notFound(res);
+}));
+app.get('/suche/', wrap(async (req, res) => {
   const query = String(req.query.q || '').trim().slice(0, 80);
-  page(res, renderSearch(query, await searchShops(query)));
+  const shops = query ? await searchShops(query) : [];
+  const needle = query.toLocaleLowerCase('de-CH');
+  const coupons = query ? (await getData()).coupons.filter((c) => `${c.titel} ${c.shop.name}`.toLocaleLowerCase('de-CH').includes(needle)) : [];
+  page(res, renderSearch(query, shops, coupons));
 }));
-app.get(['/impressum', '/datenschutz'], (req, res) => page(res, renderStatic(req.path.slice(1))));
+app.get('/merkliste/', (_req, res) => page(res, renderMerkliste()));
+app.get('/faq/', (_req, res) => page(res, renderFaq()));
+app.get('/ueber-uns/', wrap(async (_req, res) => {
+  const { shops, coupons } = await getData();
+  page(res, renderUeberUns({ shops: shops.length, coupons: coupons.length, codes: coupons.filter((c) => c.typ === 'code' && c.code).length }));
+}));
+app.get('/impressum/', (_req, res) => page(res, renderLegal('impressum')));
+app.get('/datenschutz/', (_req, res) => page(res, renderLegal('datenschutz')));
+app.get('/black-friday/', wrap(async (_req, res) => page(res, renderBlackFriday(await getData()))));
 
-app.use((_req, res) => page(res, render404(), 404));
+app.use((_req, res) => notFound(res));
 app.use((error, _req, res, _next) => { console.error(error); res.status(500).send('Interner Serverfehler'); });
 
 app.listen(port, () => {

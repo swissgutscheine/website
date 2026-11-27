@@ -4,3 +4,6 @@ node_modules/
 !.env.example
 .DS_Store
 npm-debug.log*
+.build/
+public/assets/app.css
+public/fonts/

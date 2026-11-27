@@ -3,11 +3,18 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "engines": { "node": ">=18" },
+  "engines": {
+    "node": ">=18"
+  },
   "scripts": {
     "start": "node server.js",
-    "build": "node scripts/build-check.js",
-    "lint": "node --check server.js && node --check src/catalog.js && node --check src/render.js && node --check src/fallback.js"
+    "build": "node scripts/build.js",
+    "dev": "node scripts/build.js && node server.js"
   },
-  "dependencies": { "express": "^4.21.2" }
+  "dependencies": {
+    "@fontsource-variable/inter": "5.2.5",
+    "express": "4.21.2",
+    "lucide-static": "0.468.0",
+    "tailwindcss": "3.4.17"
+  }
 }

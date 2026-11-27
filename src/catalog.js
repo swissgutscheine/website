@@ -28,36 +28,50 @@ async function fetchAll(base, key, table, select, order) {
 }
 
 async function loadRemote() {
+  if (process.env.FIXTURE_FILE) {
+    const { readFile } = await import('node:fs/promises');
+    return JSON.parse(await readFile(process.env.FIXTURE_FILE, 'utf8'));
+  }
   const base = (process.env.SUPABASE_URL || '').replace(/\/$/, '');
   const key = process.env.SUPABASE_ANON_KEY;
   if (!base || !key) return null;
   const [shops, coupons, categories] = await Promise.all([
     fetchAll(base, key, 'shops', 'id,name,slug,url,logo,beschreibung_kurz,beschreibung_lang,rating,review_count,wichtige_links,tracking_url,ratgeber_text,faq,einloese_anleitung,standard_kategorien,updated_at', 'name.asc'),
-    fetchAll(base, key, 'gutscheine', 'id,titel,slug,code,beschreibung,shop_id,kategorien,enddatum,affiliate_link,highlight,typ,erfolgsrate,rabatt_art,is_top_deal,discount_amount,created_at', 'created_at.desc'),
+    fetchAll(base, key, 'gutscheine', 'id,titel,slug,code,beschreibung,shop_id,kategorien,startdatum,enddatum,affiliate_link,highlight,typ,erfolgsrate,rabatt_art,is_top_deal,discount_amount,created_at,updated_at', 'created_at.desc'),
     fetchAll(base, key, 'kategorien', 'id,name,slug,icon,intro_kurz,text_lang', 'name.asc')
   ]);
   return { shops, coupons, categories };
 }
 
+const list = (value) => (Array.isArray(value) ? value.map((x) => (x && x.value && typeof x.value === 'object' ? x.value : x)) : []);
+
 function build({ shops, coupons, categories }) {
   const now = Date.now();
   const byId = new Map();
   const list = shops.map((shop) => {
-    const entry = { ...shop, coupons: [], faq: Array.isArray(shop.faq) ? shop.faq : [], wichtige_links: Array.isArray(shop.wichtige_links) ? shop.wichtige_links : [], standard_kategorien: shop.standard_kategorien || [] };
+    const entry = { ...shop, coupons: [], faq: list(shop.faq).filter((f) => f && f.frage), wichtige_links: list(shop.wichtige_links).filter((l) => l && l.url && /^https?:\/\//i.test(l.url)), standard_kategorien: shop.standard_kategorien || [] };
     byId.set(shop.id, entry);
     return entry;
   });
-  const active = coupons.filter((c) => !c.enddatum || Date.parse(c.enddatum) > now);
+  const active = coupons.filter((c) => (!c.enddatum || Date.parse(c.enddatum) > now) && (!c.startdatum || Date.parse(c.startdatum) <= now));
   for (const coupon of active) {
     const shop = byId.get(coupon.shop_id);
     if (!shop) continue;
-    coupon.shop = { name: shop.name, slug: shop.slug, logo: shop.logo };
+    coupon.shop = { id: shop.id, name: shop.name, slug: shop.slug, logo: shop.logo, kategorien: shop.standard_kategorien };
+    if (!Array.isArray(coupon.kategorien) || !coupon.kategorien.length) coupon.kategorien = shop.standard_kategorien;
     shop.coupons.push(coupon);
   }
   const rank = (c) => (c.is_top_deal ? 4 : 0) + (c.highlight ? 2 : 0) + (c.typ === 'code' ? 1 : 0);
   for (const shop of list) shop.coupons.sort((a, b) => rank(b) - rank(a));
-  const cats = categories.map((cat) => ({ ...cat, shops: list.filter((s) => s.standard_kategorien.includes(cat.slug)) }));
-  return { shops: list, coupons: active.filter((c) => c.shop), categories: cats, loadedAt: new Date().toISOString() };
+  const withShop = active.filter((c) => c.shop);
+  const cats = categories.map((cat) => {
+    const catCoupons = withShop.filter((c) => c.kategorien.includes(cat.slug));
+    const shopIds = new Set(catCoupons.map((c) => c.shop_id));
+    const shopsInCat = list.filter((s) => s.standard_kategorien.includes(cat.slug) || shopIds.has(s.id));
+    return { ...cat, coupons: catCoupons, shops: shopsInCat };
+  });
+  const couponBySlug = new Map(withShop.filter((c) => c.slug).map((c) => [c.slug, c]));
+  return { shops: list, coupons: withShop, couponBySlug, categories: cats, loadedAt: new Date().toISOString() };
 }
 
 export async function getData() {
@@ -83,6 +97,8 @@ export async function getShops() { return (await getData()).shops; }
 export async function getShop(slug) { return (await getData()).shops.find((shop) => shop.slug === slug); }
 export async function getCategories() { return (await getData()).categories; }
 export async function getCategory(slug) { return (await getData()).categories.find((cat) => cat.slug === slug); }
+
+export async function getCoupon(slug) { return (await getData()).couponBySlug.get(slug); }
 
 export async function getTopDeals(limit = 12) {
   const { coupons } = await getData();
