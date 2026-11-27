@@ -43,13 +43,13 @@ async function loadRemote() {
   return { shops, coupons, categories };
 }
 
-const list = (value) => (Array.isArray(value) ? value.map((x) => (x && x.value && typeof x.value === 'object' ? x.value : x)) : []);
+const asArray = (value) => (Array.isArray(value) ? value.map((x) => (x && x.value && typeof x.value === 'object' ? x.value : x)) : []);
 
 function build({ shops, coupons, categories }) {
   const now = Date.now();
   const byId = new Map();
   const list = shops.map((shop) => {
-    const entry = { ...shop, coupons: [], faq: list(shop.faq).filter((f) => f && f.frage), wichtige_links: list(shop.wichtige_links).filter((l) => l && l.url && /^https?:\/\//i.test(l.url)), standard_kategorien: shop.standard_kategorien || [] };
+    const entry = { ...shop, coupons: [], faq: asArray(shop.faq).filter((f) => f && f.frage), wichtige_links: asArray(shop.wichtige_links).filter((l) => l && l.url && /^https?:\/\//i.test(l.url)), standard_kategorien: shop.standard_kategorien || [] };
     byId.set(shop.id, entry);
     return entry;
   });
