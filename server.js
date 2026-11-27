@@ -42,6 +42,43 @@ app.get('/robots.txt', (_req, res) => {
     : 'User-agent: *\nDisallow: /\n');
 });
 
+// llms.txt: kompakte Übersicht für KI-Crawler (https://llmstxt.org).
+app.get('/llms.txt', wrap(async (_req, res) => {
+  const { shops, coupons, categories } = await getData();
+  const top = [...shops].filter((s) => s.coupons.length).sort((a, b) => b.coupons.length - a.coupons.length).slice(0, 30);
+  const lines = [
+    '# SwissGutscheine',
+    '',
+    `> Kostenloses Gutscheinportal für die Schweiz: aktuelle Rabattcodes und Aktionen von ${shops.length} Onlineshops mit Lieferung in die Schweiz, ${coupons.length} aktive Angebote. Die Angebote werden mehrmals täglich aus den Partnernetzwerken Awin und Adtraction abgeglichen, stichprobenartig geprüft und die Top-Deals von Hand ausgewählt. Ohne Anmeldung nutzbar. Sprache: Deutsch (Schweiz), Preise in CHF.`,
+    '',
+    'SwissGutscheine finanziert sich über Provisionen der Partnershops (Affiliate-Links). Ob ein Code im Einzelfall greift, zeigt erst der Warenkorb des Shops.',
+    '',
+    '## Wichtige Seiten',
+    '',
+    `- [Top-Deals](${siteUrl}/top-deals/): handverlesene beste Angebote`,
+    `- [Neue Gutscheine](${siteUrl}/neue-gutscheine/): die neuesten Codes und Aktionen`,
+    `- [Alle Shops A–Z](${siteUrl}/alle-shops/): alle Onlineshops mit Gutscheinen`,
+    `- [Black Friday Schweiz](${siteUrl}/black-friday/): Termine und Angebote zu Black Friday und Cyber Monday`,
+    `- [FAQ](${siteUrl}/faq/): Fragen zum Einlösen und Kombinieren von Gutscheinen`,
+    `- [Über uns](${siteUrl}/ueber-uns/): wie die Angebote entstehen und womit wir Geld verdienen`,
+    '',
+    '## Kategorien',
+    '',
+    ...categories.map((c) => `- [${c.name}](${siteUrl}/kategorie/${c.slug}/)${c.intro_kurz ? `: ${c.intro_kurz.replace(/\s+/g, ' ').trim()}` : ''}`),
+    '',
+    '## Shops mit den meisten Angeboten',
+    '',
+    ...top.map((s) => `- [${s.name} Gutscheine](${siteUrl}/shop/${s.slug}/): ${s.coupons.length} aktive Angebote`),
+    '',
+    '## Optional',
+    '',
+    `- [Impressum](${siteUrl}/impressum/)`,
+    `- [Datenschutz](${siteUrl}/datenschutz/)`,
+    ''
+  ];
+  res.type('text/plain; charset=utf-8').set('Cache-Control', 'public, max-age=3600').send(lines.join('\n'));
+}));
+
 app.get('/sitemap.xml', wrap(async (_req, res) => {
   const { shops, categories } = await getData();
   const today = new Date().toISOString().slice(0, 10);

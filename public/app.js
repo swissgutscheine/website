@@ -173,8 +173,11 @@
         if (row && typeof row === 'object') {
           const avg = Number(row.rating ?? row.avg ?? row.durchschnitt);
           const count = Number(row.review_count ?? row.count ?? row.anzahl);
-          if (avg) rating.querySelector('.js-rating-value').textContent = avg.toFixed(1);
-          if (count) rating.querySelector('.js-rating-votes').textContent = `(${count} Stimmen)`;
+          // Durchschnitt erst ab 5 Stimmen zeigen (wie serverseitig).
+          if (avg && count >= 5) {
+            rating.querySelector('.js-rating-value').textContent = avg.toFixed(1);
+            rating.querySelector('.js-rating-votes').textContent = `(${count} Stimmen)`;
+          }
         }
         paintStars(value);
         msg.textContent = `Danke für Ihre Bewertung (${value} von 5).`;
