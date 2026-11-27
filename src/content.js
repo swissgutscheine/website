@@ -7,7 +7,8 @@ export const content = {
   datenschutz: read('datenschutz.html'),
   ueberUns: read('ueber-uns.html'),
   faq: JSON.parse(read('faq.json')),
-  blackFriday: JSON.parse(read('black-friday.json'))
+  blackFriday: JSON.parse(read('black-friday.json')),
+  categoryTips: JSON.parse(read('category-tips.json'))
 };
 
 // Kategorie-Icons aus der Datenbank (Lucide-Namen in PascalCase) auf Dateinamen abbilden.
