@@ -53,6 +53,18 @@ const reportHref = (c) => {
 };
 
 const isCode = (c) => c.typ === 'code' && c.code;
+// Strukturierte Daten: ein Gutschein als Offer des Shops (Deal-Seiten sind gesperrt, daher zeigt url auf die Shop-Seite).
+const offerLd = (c, shop = c.shop) => {
+  const shopUrl = `${SITE()}/shop/${shop.slug}/`;
+  return {
+    '@type': 'Offer', name: c.titel, ...(c.beschreibung ? { description: stripTags(c.beschreibung) } : {}), url: shopUrl,
+    priceCurrency: 'CHF', availability: 'https://schema.org/InStock', category: isCode(c) ? 'Gutscheincode' : 'Aktion',
+    ...(c.startdatum || c.created_at ? { validFrom: new Date(c.startdatum || c.created_at).toISOString() } : {}),
+    ...(c.enddatum ? { validThrough: new Date(c.enddatum).toISOString() } : {}),
+    offeredBy: { '@type': 'Organization', name: shop.name, ...(shop.url ? { url: shop.url } : { url: shopUrl }) }
+  };
+};
+const offerListLd = (name, url, coupons) => ({ '@context': 'https://schema.org', '@type': 'ItemList', name, url, numberOfItems: coupons.length, itemListElement: coupons.slice(0, 50).map((c, i) => ({ '@type': 'ListItem', position: i + 1, item: offerLd(c) })) });
 const dealHref = (c) => (c.slug ? `/deal/${encodeURIComponent(c.slug)}/` : `/shop/${c.shop.slug}/`);
 
 function actionButton(c, size = 'h-11') {
@@ -99,7 +111,7 @@ const sortBar = (count, withFilter = false) => `<div class="flex flex-wrap items
 
 // ---------- Layout ----------
 
-export function renderLayout({ title, description, path, content: body, jsonLd = [], noindex = false, ogImage }) {
+export function renderLayout({ title, description, path, content: body, jsonLd = [], noindex = false, ogImage, shopCount = 0 }) {
   const site = SITE();
   const canonical = `${site}${path}`;
   const ga = process.env.GA4_ID || '';
@@ -119,7 +131,7 @@ export function renderLayout({ title, description, path, content: body, jsonLd =
 <nav id="mobile-menu" aria-label="Mobile Navigation" class="hidden md:hidden border-t border-gray-100 bg-white"><div class="${container} py-2 flex flex-col">${nav.map(([href, ic, label]) => `<a href="${href}" class="py-3 flex items-center gap-2 text-gray-700 font-medium border-b border-gray-50 last:border-0">${ic ? icon(ic, 'w-4 h-4') : icon('info', 'w-4 h-4')}${label}</a>`).join('')}</div></nav></header>
 <main id="main" class="flex-1">${body}</main>
 <footer class="bg-gray-900 text-gray-300 mt-auto">
-<div class="border-b border-gray-800"><div class="max-w-4xl mx-auto px-4 py-12 text-center"><h2 class="text-lg font-bold text-white">Sparen mit Schweizer Gutscheinen</h2><p class="mt-3 text-sm text-gray-400 leading-relaxed">SwissGutscheine ist Ihre vertrauenswürdige Quelle für aktuelle Rabattcodes und Angebote in der Schweiz. Wir prüfen täglich die Angebote von über 200+ Schweizer Onlineshops, um sicherzustellen, dass Sie beim Checkout immer den besten Preis erzielen. 100% Kostenlos. Täglich aktualisiert. Kein Account nötig.</p></div></div>
+<div class="border-b border-gray-800"><div class="max-w-4xl mx-auto px-4 py-12 text-center"><h2 class="text-lg font-bold text-white">Sparen mit Schweizer Gutscheinen</h2><p class="mt-3 text-sm text-gray-400 leading-relaxed">SwissGutscheine ist Ihre vertrauenswürdige Quelle für aktuelle Rabattcodes und Angebote in der Schweiz. Wir prüfen täglich die Angebote von ${shopCount >= 20 ? `über ${Math.floor(shopCount / 10) * 10}` : 'zahlreichen'} Schweizer Onlineshops, um sicherzustellen, dass Sie beim Checkout immer den besten Preis erzielen. 100% Kostenlos. Täglich aktualisiert. Kein Account nötig.</p></div></div>
 <div class="${container} py-12 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-10">
 <div><a href="/" class="inline-block">${logoMarkDark()}</a><p class="mt-3 text-xs text-gray-400">Swiss Quality. Täglich aktualisiert.</p><div class="mt-4 flex items-center gap-3"><a href="https://www.youtube.com/@SwissGutscheine" rel="noopener" target="_blank" aria-label="YouTube" class="hover:text-white">${icon('youtube', 'w-5 h-5')}</a><a href="https://www.instagram.com/swissgutscheine" rel="noopener" target="_blank" aria-label="Instagram" class="hover:text-white">${icon('instagram', 'w-5 h-5')}</a><a href="https://share.google/wq4CvlXy3QK7WInco" rel="noopener" target="_blank" aria-label="Google" class="font-bold text-lg leading-none hover:text-white">G</a></div></div>
 <div><h2 class="text-sm font-bold text-white uppercase tracking-wide">Beliebte Shops</h2><ul class="mt-4 space-y-2 text-sm">${footShops.map(([slug, name]) => `<li><a href="/shop/${slug}/" class="hover:text-white">${name}</a></li>`).join('')}</ul></div>
@@ -163,7 +175,7 @@ ${newsletterBox('home')}
 
 function couponListPage({ path, h1, intro, title, description, coupons, crumbs }) {
   return {
-    title, description, path, jsonLd: [breadcrumbLd(crumbs)],
+    title, description, path, jsonLd: [breadcrumbLd(crumbs), ...(coupons.length ? [offerListLd(h1, `${SITE()}${path}`, coupons)] : [])],
     content: `<div class="bg-gray-50"><div class="${container} py-10">${breadcrumbs(crumbs)}<h1 class="text-3xl md:text-4xl font-black tracking-tight text-gray-900">${esc(h1)}</h1><p class="mt-2 text-gray-600 max-w-3xl">${esc(intro)}</p>${bfLink()}<div class="mt-8" data-list>${sortBar(coupons.length, true)}${couponGrid(coupons)}</div></div></div>`
   };
 }
@@ -205,7 +217,7 @@ export function renderCategory(cat, categories) {
   return {
     title: `${cat.name} Gutscheine Schweiz – ${monthYear()}`,
     description: `${coupons.length} aktuelle ${cat.name} Gutscheine und Rabattcodes${names ? ` von ${names} und weiteren Schweizer Shops` : ''}. Täglich aktualisiert.`,
-    path, jsonLd: [breadcrumbLd(crumbs), { '@context': 'https://schema.org', '@type': 'CollectionPage', name: `${cat.name} Gutscheine & Rabattcodes`, url: `${SITE()}${path}`, inLanguage: 'de-CH' }],
+    path, jsonLd: [breadcrumbLd(crumbs), { '@context': 'https://schema.org', '@type': 'CollectionPage', name: `${cat.name} Gutscheine & Rabattcodes`, url: `${SITE()}${path}`, inLanguage: 'de-CH', ...(coupons.length ? { mainEntity: offerListLd(`Aktuelle ${cat.name} Gutscheine`, `${SITE()}${path}`, coupons) } : {}) }],
     content: `<div class="bg-gray-50"><div class="${container} py-10">${breadcrumbs(crumbs)}
 <div class="flex items-start gap-4"><span class="hidden sm:flex w-14 h-14 rounded-xl bg-white border border-gray-200 items-center justify-center text-green-600 shrink-0">${icon(categoryIcon(cat.icon), 'w-6 h-6')}</span><div><h1 class="text-3xl md:text-4xl font-black tracking-tight text-gray-900">${esc(cat.name)} Gutscheine &amp; Rabattcodes</h1>${cat.intro_kurz ? `<p class="mt-2 text-gray-600 max-w-3xl">${esc(cat.intro_kurz)}</p>` : ''}${bfLink()}</div></div>
 <div class="mt-8 grid grid-cols-1 lg:grid-cols-[1fr_320px] gap-8"><div data-list>${sortBar(coupons.length, true)}<h2 class="text-xl font-bold text-gray-900 mb-4">Aktuelle ${esc(cat.name)} Gutscheine</h2>${couponGrid(coupons, 'sm:grid-cols-2 xl:grid-cols-3')}
@@ -227,10 +239,10 @@ export function renderShop(shop, data) {
   const lastUpdate = shop.coupons.reduce((m, c) => Math.max(m, Date.parse(c.updated_at || c.created_at || 0) || 0), Date.parse(shop.updated_at || 0) || 0) || Date.now();
   const rating = Number(shop.rating || 0);
   const votes = Number(shop.review_count || 0);
-  const similar = data.shops.filter((s) => s.id !== shop.id && s.standard_kategorien.some((k) => shop.standard_kategorien.includes(k))).sort((a, b) => b.coupons.length - a.coupons.length).slice(0, 6);
+  const similar = data.shops.filter((s) => s.id !== shop.id && s.coupons.length && s.standard_kategorien.some((k) => shop.standard_kategorien.includes(k))).sort((a, b) => b.coupons.length - a.coupons.length).slice(0, 6);
   const description = `${shop.name} Gutscheine: ${n} aktuelle Angebote${max ? `, bis zu ${max}% Rabatt` : ''}. Für die Schweiz aktualisiert, zuletzt aktualisiert am ${dateLong(lastUpdate)}.`;
   const jsonLd = [
-    { '@context': 'https://schema.org', '@type': 'CollectionPage', '@id': `${SITE()}${path}#webpage`, url: `${SITE()}${path}`, name: `${shop.name} Gutscheine & Rabattcodes`, inLanguage: 'de-CH', isPartOf: { '@id': `${SITE()}/#website` }, dateModified: new Date(lastUpdate).toISOString(), ...(n ? { mainEntity: { '@type': 'ItemList', numberOfItems: n, itemListElement: shop.coupons.slice(0, 30).map((c, i) => ({ '@type': 'ListItem', position: i + 1, url: `${SITE()}${dealHref(c)}`, name: c.titel })) } } : {}) },
+    { '@context': 'https://schema.org', '@type': 'CollectionPage', '@id': `${SITE()}${path}#webpage`, url: `${SITE()}${path}`, name: `${shop.name} Gutscheine & Rabattcodes`, inLanguage: 'de-CH', isPartOf: { '@id': `${SITE()}/#website` }, dateModified: new Date(lastUpdate).toISOString(), ...(n ? { mainEntity: offerListLd(`Aktuelle ${shop.name} Gutscheine`, `${SITE()}${path}`, shop.coupons) } : {}) },
     breadcrumbLd(crumbs)
   ];
   if (shop.faq.length) jsonLd.push({ '@context': 'https://schema.org', '@type': 'FAQPage', mainEntity: shop.faq.map((f) => ({ '@type': 'Question', name: f.frage, acceptedAnswer: { '@type': 'Answer', text: stripTags(f.antwort) } })) });
@@ -240,13 +252,13 @@ export function renderShop(shop, data) {
   const tile = (bg, ic, big, small) => `<div class="rounded-xl ${bg} p-4 flex items-start gap-3">${ic}<div><p class="text-xl font-bold text-gray-900 leading-none">${big}</p><p class="mt-1 text-xs text-gray-500">${small}</p></div></div>`;
   return {
     title: `${shop.name} Gutschein ${monthYear()}${max ? `: bis ${max}% Rabatt` : `: ${n} Angebote`}`,
-    description, path, jsonLd,
+    description, path, jsonLd, noindex: n === 0,
     content: `<div class="bg-gray-50"><div class="${container} py-8">${breadcrumbs(crumbs)}
 <section class="rounded-2xl bg-white border border-gray-200 p-5 md:p-8 shadow-sm"><div class="flex flex-col sm:flex-row gap-5 sm:items-center"><div class="w-20 h-20 md:w-24 md:h-24 border border-gray-100 rounded-xl p-2 bg-white shadow-sm shrink-0">${shopLogo(shop, '', true)}</div><div class="min-w-0"><div class="flex flex-wrap items-center gap-3"><h1 class="text-2xl md:text-3xl font-black tracking-tight text-gray-900">${esc(shop.name)} Gutscheine &amp; Rabattcodes</h1><span class="inline-flex items-center gap-1 text-xs font-semibold text-green-700 bg-green-50 border border-green-200 rounded-full px-2 py-0.5">${icon('badge-check', 'w-3.5 h-3.5')} Aktualisiert</span></div>
 <div class="js-rating mt-2 inline-flex items-center gap-2 bg-yellow-50 rounded-lg px-2 py-1" data-shop="${esc(shop.id)}"><div class="flex">${stars(rating)}</div><span class="js-rating-value font-bold text-gray-900">${rating ? rating.toFixed(1) : '–'}</span><span class="js-rating-votes text-sm text-gray-500">(${votes} Stimmen)</span></div><p class="js-rating-msg text-xs text-gray-500 mt-1" aria-live="polite"></p></div></div>
 <div class="mt-6 grid grid-cols-2 lg:grid-cols-4 gap-3">${tile('bg-green-50', icon('circle-check', 'w-5 h-5 text-green-600 mt-0.5'), n, 'aktive Angebote')}${tile('bg-orange-50', icon('sparkle', 'w-5 h-5 text-orange-500 mt-0.5'), max ? `${max}%` : '–', 'höchster Rabatt')}${tile('bg-gray-50', icon('calendar', 'w-5 h-5 text-gray-500 mt-0.5'), dateLong(lastUpdate), 'zuletzt aktualisiert')}${tile('bg-yellow-50', icon('star', 'w-5 h-5 text-yellow-500 mt-0.5'), rating ? rating.toFixed(1) : '–', `${votes} Stimmen`)}</div>${bfLink()}</section>
 <div class="mt-8 grid grid-cols-1 lg:grid-cols-[1fr_340px] gap-8"><div>
-<section data-list><h2 class="text-xl font-bold text-gray-900 mb-4 flex items-center gap-2">${icon('sparkles', 'w-5 h-5 text-green-600')}Aktuelle ${esc(shop.name)} Gutscheine</h2>${sortBar(n)}${n ? `<div class="coupon-grid grid grid-cols-1 sm:grid-cols-2 gap-5">${cards.join('')}</div>` : `<p class="p-6 rounded-xl bg-white border border-gray-200 text-gray-500">Im Moment gibt es keine aktiven ${esc(shop.name)} Gutscheine. Aktivieren Sie den Code-Alarm, dann melden wir uns bei neuen Codes.</p>`}</section>
+<section data-list><h2 class="text-xl font-bold text-gray-900 mb-4 flex items-center gap-2">${icon('sparkles', 'w-5 h-5 text-green-600')}Aktuelle ${esc(shop.name)} Gutscheine</h2>${sortBar(n)}${n ? `<div class="coupon-grid grid grid-cols-1 sm:grid-cols-2 gap-5">${cards.join('')}</div>` : `<div class="p-6 rounded-xl bg-white border border-gray-200"><p class="font-semibold text-gray-900">Im Moment gibt es keine aktiven ${esc(shop.name)} Gutscheine.</p><p class="mt-1 text-gray-600">Aktivieren Sie den Code-Alarm, dann melden wir uns, sobald es neue Codes gibt.${similar.length ? ' Bis dahin finden Sie hier aktuelle Angebote ähnlicher Shops:' : ''}</p>${similar.length ? `<div class="mt-5 grid grid-cols-2 sm:grid-cols-3 gap-4">${similar.map((s) => shopTile(s)).join('')}</div>` : `<a href="/top-deals/" class="btn-primary mt-5">Zu den Top-Deals</a>`}</div>`}</section>
 ${shop.einloese_anleitung ? `<section class="mt-10 rounded-xl bg-white border border-gray-200 p-6 md:p-8 prose-sg"><h2>So lösen Sie einen ${esc(shop.name)} Gutschein ein</h2>${safeHtml(shop.einloese_anleitung)}</section>` : ''}
 ${shop.beschreibung_lang || shop.ratgeber_text ? `<section class="mt-8 rounded-xl bg-white border border-gray-200 p-6 md:p-8 prose-sg">${shop.beschreibung_lang ? `<h2>Über ${esc(shop.name)}</h2>${safeHtml(shop.beschreibung_lang)}` : ''}${shop.ratgeber_text ? safeHtml(shop.ratgeber_text) : ''}</section>` : ''}
 </div><aside class="space-y-6">
@@ -267,11 +279,10 @@ export function renderDeal(c, data) {
   const more = shop.coupons.filter((x) => x.id !== c.id).slice(0, 4);
   const cats = data.categories.filter((k) => (c.kategorien || []).includes(k.slug));
   const code = isCode(c);
-  const offer = { '@context': 'https://schema.org', '@type': 'Offer', name: c.titel, description: c.beschreibung || undefined, url: `${SITE()}${path}`, ...(c.enddatum ? { validThrough: c.enddatum } : {}), seller: { '@type': 'Organization', name: shop.name } };
   return {
     title: `${shop.name} ${code ? 'Gutscheincode' : 'Angebot'}: ${truncate(c.titel, 70)}`,
     description: truncate(`${c.titel} bei ${shop.name}. ${stripTags(c.beschreibung || '')}`, 158),
-    path, jsonLd: [breadcrumbLd(crumbs), offer],
+    path, noindex: true, jsonLd: [breadcrumbLd(crumbs), { "@context": "https://schema.org", ...offerLd(c, shop) }],
     content: `<div class="bg-gray-50"><div class="max-w-3xl mx-auto px-4 py-8">${breadcrumbs(crumbs)}
 <article class="rounded-2xl bg-white border border-gray-200 shadow-sm p-6 md:p-10 text-center"><a href="/shop/${esc(shop.slug)}/" class="inline-block w-20 h-20 rounded-full border border-gray-100 p-3 shadow-sm bg-white">${shopLogo(shop, '', true)}</a>
 <h1 class="mt-4 text-2xl md:text-3xl font-black tracking-tight text-gray-900">${esc(c.titel)}</h1>${c.beschreibung ? `<p class="mt-3 text-gray-600 max-w-xl mx-auto">${esc(c.beschreibung)}</p>` : ''}

@@ -20,7 +20,9 @@ app.use((_req, res, next) => {
 });
 app.use(express.static('public', { maxAge: '1h', redirect: false }));
 
-const page = (res, view, status = 200) => res.status(status).set('Cache-Control', status === 200 ? 'public, max-age=300' : 'no-store').send(renderLayout(view));
+let shopCount = 0;
+const page = (res, view, status = 200) => res.status(status).set('Cache-Control', status === 200 ? 'public, max-age=300' : 'no-store').send(renderLayout({ shopCount, ...view }));
+app.use((_req, _res, next) => { getData().then((d) => { shopCount = d.shops.length; }).catch(() => {}).finally(next); });
 const wrap = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
 const notFound = (res) => page(res, render404(), 404);
 
@@ -36,20 +38,20 @@ app.use((req, res, next) => {
 
 app.get('/robots.txt', (_req, res) => {
   res.type('text/plain').send(indexable
-    ? `User-agent: *\nAllow: /\nDisallow: /go/\nDisallow: /suche/\nDisallow: /merkliste/\nSitemap: ${siteUrl}/sitemap.xml\n`
+    ? `User-agent: *\nAllow: /\nDisallow: /go/\nDisallow: /deal/\nDisallow: /suche/\nDisallow: /merkliste/\nSitemap: ${siteUrl}/sitemap.xml\n`
     : 'User-agent: *\nDisallow: /\n');
 });
 
 app.get('/sitemap.xml', wrap(async (_req, res) => {
-  const { shops, categories, coupons } = await getData();
+  const { shops, categories } = await getData();
   const today = new Date().toISOString().slice(0, 10);
   const day = (value) => (value ? String(value).slice(0, 10) : today);
   const urls = [
     ['/', today], ['/top-deals/', today], ['/neue-gutscheine/', today], ['/alle-shops/', today], ['/black-friday/', today],
     ['/faq/', today], ['/ueber-uns/', today], ['/impressum/', today], ['/datenschutz/', today],
     ...categories.map((c) => [`/kategorie/${c.slug}/`, today]),
-    ...shops.map((s) => [`/shop/${s.slug}/`, day(s.updated_at)]),
-    ...coupons.filter((c) => c.slug).map((c) => [`/deal/${encodeURIComponent(c.slug)}/`, day(c.updated_at || c.created_at)])
+    // Deal-Seiten sollen nicht ranken (robots.txt), leere Shop-Seiten stehen auf noindex.
+    ...shops.filter((s) => s.coupons.length).map((s) => [`/shop/${s.slug}/`, day(s.updated_at)])
   ];
   const body = urls.map(([path, mod]) => `<url><loc>${siteUrl}${path}</loc><lastmod>${mod}</lastmod></url>`).join('');
   res.type('application/xml').send(`<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${body}</urlset>`);
