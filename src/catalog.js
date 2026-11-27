@@ -1,27 +1,107 @@
-const fallbackShops = [
-  { slug: 'fust-ch', name: 'Fust', category: 'Elektronik', description: 'Gutscheine und Angebote für Haushalt, Elektronik und Technik.', coupons: [] },
-  { slug: 'galaxus-ch', name: 'Galaxus', category: 'Shopping', description: 'Aktuelle Angebote und Gutscheine für viele Produktkategorien.', coupons: [] },
-  { slug: 'nettoshop-ch', name: 'Nettoshop', category: 'Haushalt', description: 'Rabatte und Aktionen für Haushalt und Alltag.', coupons: [] }
-];
+// Datenquelle: Supabase (SwissDB) über die REST-API mit dem öffentlichen Key.
+// RLS liefert für anon nur aktive Shops und aktive, nicht abgelaufene Gutscheine.
+// Ohne SUPABASE_URL / SUPABASE_ANON_KEY wird ein kleiner lokaler Datensatz genutzt.
 
-const normalize = (value) => String(value || '').toLocaleLowerCase('de-CH').normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+import { fallback } from './fallback.js';
 
-async function remoteShops() {
-  const url = process.env.SUPABASE_URL;
+const CACHE_MS = Number(process.env.CACHE_SECONDS || 300) * 1000;
+const PAGE = 1000;
+let cache = null;
+let cacheAt = 0;
+let pending = null;
+
+const normalize = (value) => String(value || '').toLocaleLowerCase('de-CH').normalize('NFD').replace(/[̀-ͯ]/g, '');
+
+async function fetchAll(base, key, table, select, order) {
+  const rows = [];
+  for (let from = 0; ; from += PAGE) {
+    const url = `${base}/rest/v1/${table}?select=${encodeURIComponent(select)}${order ? `&order=${order}` : ''}`;
+    const response = await fetch(url, {
+      headers: { apikey: key, Authorization: `Bearer ${key}`, Range: `${from}-${from + PAGE - 1}`, 'Range-Unit': 'items' },
+      signal: AbortSignal.timeout(10000)
+    });
+    if (!response.ok) throw new Error(`Supabase ${table}: HTTP ${response.status}`);
+    const page = await response.json();
+    rows.push(...page);
+    if (page.length < PAGE) return rows;
+  }
+}
+
+async function loadRemote() {
+  const base = (process.env.SUPABASE_URL || '').replace(/\/$/, '');
   const key = process.env.SUPABASE_ANON_KEY;
-  if (!url || !key) return null;
-  const response = await fetch(`${url.replace(/\/$/, '')}/rest/v1/shops?select=*`, { headers: { apikey: key, Authorization: `Bearer ${key}` } });
-  if (!response.ok) throw new Error(`Supabase request failed: ${response.status}`);
-  const rows = await response.json();
-  return Array.isArray(rows) && rows.length ? rows : null;
+  if (!base || !key) return null;
+  const [shops, coupons, categories] = await Promise.all([
+    fetchAll(base, key, 'shops', 'id,name,slug,url,logo,beschreibung_kurz,beschreibung_lang,rating,review_count,wichtige_links,tracking_url,ratgeber_text,faq,einloese_anleitung,standard_kategorien,updated_at', 'name.asc'),
+    fetchAll(base, key, 'gutscheine', 'id,titel,slug,code,beschreibung,shop_id,kategorien,enddatum,affiliate_link,highlight,typ,erfolgsrate,rabatt_art,is_top_deal,discount_amount,created_at', 'created_at.desc'),
+    fetchAll(base, key, 'kategorien', 'id,name,slug,icon,intro_kurz,text_lang', 'name.asc')
+  ]);
+  return { shops, coupons, categories };
 }
 
-export async function getShops() {
-  try { return (await remoteShops()) || fallbackShops; } catch (error) { console.warn(error.message); return fallbackShops; }
+function build({ shops, coupons, categories }) {
+  const now = Date.now();
+  const byId = new Map();
+  const list = shops.map((shop) => {
+    const entry = { ...shop, coupons: [], faq: Array.isArray(shop.faq) ? shop.faq : [], wichtige_links: Array.isArray(shop.wichtige_links) ? shop.wichtige_links : [], standard_kategorien: shop.standard_kategorien || [] };
+    byId.set(shop.id, entry);
+    return entry;
+  });
+  const active = coupons.filter((c) => !c.enddatum || Date.parse(c.enddatum) > now);
+  for (const coupon of active) {
+    const shop = byId.get(coupon.shop_id);
+    if (!shop) continue;
+    coupon.shop = { name: shop.name, slug: shop.slug, logo: shop.logo };
+    shop.coupons.push(coupon);
+  }
+  const rank = (c) => (c.is_top_deal ? 4 : 0) + (c.highlight ? 2 : 0) + (c.typ === 'code' ? 1 : 0);
+  for (const shop of list) shop.coupons.sort((a, b) => rank(b) - rank(a));
+  const cats = categories.map((cat) => ({ ...cat, shops: list.filter((s) => s.standard_kategorien.includes(cat.slug)) }));
+  return { shops: list, coupons: active.filter((c) => c.shop), categories: cats, loadedAt: new Date().toISOString() };
 }
-export async function getShop(slug) { return (await getShops()).find((shop) => shop.slug === slug); }
+
+export async function getData() {
+  if (cache && Date.now() - cacheAt < CACHE_MS) return cache;
+  if (!pending) {
+    pending = (async () => {
+      try {
+        const remote = await loadRemote();
+        cache = build(remote || fallback);
+      } catch (error) {
+        console.warn(`Datenquelle nicht erreichbar: ${error.message}`);
+        if (!cache) cache = build(fallback);
+      }
+      cacheAt = Date.now();
+      pending = null;
+      return cache;
+    })();
+  }
+  return pending;
+}
+
+export async function getShops() { return (await getData()).shops; }
+export async function getShop(slug) { return (await getData()).shops.find((shop) => shop.slug === slug); }
+export async function getCategories() { return (await getData()).categories; }
+export async function getCategory(slug) { return (await getData()).categories.find((cat) => cat.slug === slug); }
+
+export async function getTopDeals(limit = 12) {
+  const { coupons } = await getData();
+  const top = coupons.filter((c) => c.is_top_deal || c.highlight);
+  const rest = coupons.filter((c) => !c.is_top_deal && !c.highlight);
+  const seen = new Set();
+  const out = [];
+  for (const c of [...top, ...rest]) {
+    if (seen.has(c.shop_id)) continue;
+    seen.add(c.shop_id);
+    out.push(c);
+    if (out.length >= limit) break;
+  }
+  return out;
+}
+
 export async function searchShops(query) {
   const needle = normalize(query);
-  if (!needle) return getShops();
-  return (await getShops()).filter((shop) => normalize(`${shop.name} ${shop.category} ${shop.description}`).includes(needle));
+  const shops = await getShops();
+  if (!needle) return shops;
+  return shops.filter((shop) => normalize(`${shop.name} ${shop.slug} ${shop.standard_kategorien.join(' ')} ${shop.beschreibung_kurz}`).includes(needle));
 }
