@@ -1,5 +1,6 @@
 import express from 'express';
-import { getData, getShop, getCategory, getCoupon, getTopDeals, searchShops } from './src/catalog.js';
+import { getData, getShop, getCategory, getCoupon, getTopDeals, searchCatalog } from './src/catalog.js';
+import { logoWebp } from './src/logos.js';
 import {
   renderLayout, renderHome, renderAllShops, renderCategory, renderShop, renderDeal, renderSearch, renderTopDeals,
   renderNewCoupons, renderMerkliste, renderFaq, renderUeberUns, renderLegal, renderBlackFriday, render404, couponCard
@@ -120,6 +121,17 @@ app.get('/go/:id', wrap(async (req, res) => {
   res.set({ 'Cache-Control': 'no-store', 'X-Robots-Tag': 'noindex, nofollow' }).redirect(302, target);
 }));
 
+// A1: Shop-Logo als WebP (aus dem PNG in Supabase Storage umgewandelt, im Speicher zwischengespeichert).
+app.get('/logo/:file', wrap(async (req, res) => {
+  const m = /^([a-z0-9-]+)\.webp$/i.exec(req.params.file);
+  if (!m) return notFound(res);
+  const shop = (await getData()).shops.find((s) => s.slug === m[1]);
+  if (!shop?.logo || !/^https?:\/\//i.test(shop.logo)) return notFound(res);
+  const img = await logoWebp(shop.logo);
+  if (!img) return res.set('Cache-Control', 'public, max-age=3600').redirect(302, shop.logo);
+  res.set({ 'Content-Type': 'image/webp', 'Cache-Control': 'public, max-age=604800' }).send(img);
+}));
+
 // Merkliste: Karten zu gespeicherten Gutschein-IDs.
 app.get('/api/coupons', wrap(async (req, res) => {
   const ids = new Set(String(req.query.ids || '').split(',').map((s) => s.trim()).filter(Boolean).slice(0, 100));
@@ -130,7 +142,10 @@ app.get('/api/coupons', wrap(async (req, res) => {
 
 app.get('/', wrap(async (_req, res) => {
   const { shops, categories, coupons } = await getData();
-  page(res, renderHome({ shops, categories, topDeals: await getTopDeals(12), couponCount: coupons.length }));
+  const topDeals = await getTopDeals(12);
+  const shown = new Set(topDeals.map((c) => c.id));
+  const latest = [...coupons].filter((c) => !shown.has(c.id)).sort((a, b) => String(b.created_at || '').localeCompare(String(a.created_at || ''))).slice(0, 8);
+  page(res, renderHome({ shops, categories, topDeals, latest, couponCount: coupons.length }));
 }));
 app.get('/top-deals/', wrap(async (_req, res) => page(res, renderTopDeals(await getTopDeals(48)))));
 app.get('/neue-gutscheine/', wrap(async (_req, res) => {
@@ -153,10 +168,8 @@ app.get('/deal/:slug/', wrap(async (req, res) => {
 }));
 app.get('/suche/', wrap(async (req, res) => {
   const query = String(req.query.q || '').trim().slice(0, 80);
-  const shops = query ? await searchShops(query) : [];
-  const needle = query.toLocaleLowerCase('de-CH');
-  const coupons = query ? (await getData()).coupons.filter((c) => `${c.titel} ${c.shop.name}`.toLocaleLowerCase('de-CH').includes(needle)) : [];
-  page(res, renderSearch(query, shops, coupons));
+  const { shops, coupons, fuzzy } = await searchCatalog(query);
+  page(res, renderSearch(query, shops, coupons, fuzzy));
 }));
 app.get('/merkliste/', (_req, res) => page(res, renderMerkliste()));
 app.get('/faq/', (_req, res) => page(res, renderFaq()));

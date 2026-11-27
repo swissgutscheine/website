@@ -1,0 +1,11 @@
+{
+  "_hinweis": "PLATZHALTER (R4, 2026-11-27): Name, Rolle, Text und Bild sind erfunden und muessen vor dem Go-live auf swissgutscheine.ch durch echte Angaben ersetzt werden. Danach platzhalter auf false setzen. Solange platzhalter=true ist, zeigt der Server den Block nur, wenn ALLOW_INDEXING nicht 'true' ist (also nur auf der Testseite).",
+  "platzhalter": true,
+  "name": "Lea Muster",
+  "rolle": "Redaktion und Deal-Auswahl",
+  "bild": "/img/redaktion-platzhalter.svg",
+  "text": [
+    "Lea Muster wählt die Top-Deals aus, kontrolliert den übrigen Bestand stichprobenartig und schreibt die Texte auf den Shop- und Kategorieseiten.",
+    "Sie haben einen abgelaufenen Code entdeckt oder vermissen einen Shop? Die Kontaktangaben finden Sie im Impressum."
+  ]
+}

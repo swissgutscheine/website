@@ -6,6 +6,7 @@ export const content = {
   impressum: read('impressum.html'),
   datenschutz: read('datenschutz.html'),
   ueberUns: read('ueber-uns.html'),
+  redaktion: JSON.parse(read('redaktion.json')),
   faq: JSON.parse(read('faq.json')),
   blackFriday: JSON.parse(read('black-friday.json')),
   categoryTips: JSON.parse(read('category-tips.json'))

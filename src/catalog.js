@@ -121,3 +121,53 @@ export async function searchShops(query) {
   if (!needle) return shops;
   return shops.filter((shop) => normalize(`${shop.name} ${shop.slug} ${shop.standard_kategorien.join(' ')} ${shop.beschreibung_kurz}`).includes(needle));
 }
+
+// L3: Suche mit Tippfehler-Toleranz. Findet die exakte Suche keinen Shop, werden Shopnamen mit kleiner
+// Editierdistanz (Damerau-Levenshtein, vertauschte Buchstaben zählen als ein Fehler) vorgeschlagen.
+const compact = (value) => normalize(value).replace(/[^a-z0-9]/g, '');
+function editDistance(a, b, max) {
+  if (Math.abs(a.length - b.length) > max) return max + 1;
+  const d = Array.from({ length: a.length + 1 }, (_, i) => [i, ...Array(b.length).fill(0)]);
+  for (let j = 1; j <= b.length; j += 1) d[0][j] = j;
+  for (let i = 1; i <= a.length; i += 1) {
+    let rowMin = Infinity;
+    for (let j = 1; j <= b.length; j += 1) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + cost);
+      if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) d[i][j] = Math.min(d[i][j], d[i - 2][j - 2] + 1);
+      rowMin = Math.min(rowMin, d[i][j]);
+    }
+    if (rowMin > max) return max + 1;
+  }
+  return d[a.length][b.length];
+}
+const tolerance = (len) => (len < 4 ? 0 : len <= 5 ? 1 : len <= 9 ? 2 : 3);
+
+export function fuzzyShops(query, shops, limit = 12) {
+  const needle = compact(query);
+  const max = tolerance(needle.length);
+  if (!max) return [];
+  const scored = [];
+  for (const shop of shops) {
+    const name = compact(shop.name);
+    const variants = new Set([name, compact(shop.slug.replace(/-(ch|com|de)$/, '')), ...normalize(shop.name).split(/[^a-z0-9]+/).filter((w) => w.length >= 3)]);
+    // Angefangene Eingaben («zalan») gegen den Namensanfang gleicher Länge prüfen.
+    if (needle.length >= 5 && name.length > needle.length) variants.add(name.slice(0, needle.length));
+    let best = max + 1;
+    for (const v of variants) best = Math.min(best, editDistance(needle, v, max));
+    if (best <= max) scored.push([best, shop]);
+  }
+  return scored.sort((a, b) => a[0] - b[0] || b[1].coupons.length - a[1].coupons.length).slice(0, limit).map(([, s]) => s);
+}
+
+export async function searchCatalog(query) {
+  const needle = normalize(query);
+  const { shops, coupons } = await getData();
+  if (!needle) return { shops: [], coupons: [], fuzzy: false };
+  const exactShops = shops.filter((shop) => normalize(`${shop.name} ${shop.slug} ${shop.standard_kategorien.join(' ')} ${shop.beschreibung_kurz}`).includes(needle));
+  const exactCoupons = coupons.filter((c) => normalize(`${c.titel} ${c.shop.name}`).includes(needle));
+  if (exactShops.length || exactCoupons.length) return { shops: exactShops, coupons: exactCoupons, fuzzy: false };
+  const fuzzy = fuzzyShops(query, shops);
+  const ids = new Set(fuzzy.map((s) => s.id));
+  return { shops: fuzzy, coupons: coupons.filter((c) => ids.has(c.shop_id)), fuzzy: fuzzy.length > 0 };
+}

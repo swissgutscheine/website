@@ -25,7 +25,10 @@ const dateShort = (d) => new Date(d).toLocaleDateString('de-CH', { day: 'numeric
 const isNew = (c) => c.created_at && Date.now() - Date.parse(c.created_at) < 3 * DAY;
 const endsSoon = (c) => c.enddatum && Date.parse(c.enddatum) - Date.now() < 3 * DAY;
 const isNovember = () => Number(now().toLocaleDateString('de-CH', { month: 'numeric', timeZone: TZ })) === 11;
-const pct = (c) => { const m = String(c.discount_amount || c.titel || '').match(/(\d{1,2})\s?%/); return m ? Number(m[1]) : 0; };
+const pct = (c) => { const m = `${c.discount_amount || ''} ${c.titel || ''}`.match(/(?<!\d)(\d{1,2})\s?%/); return m ? Number(m[1]) : 0; };
+// B5: Frankenbetrag eines Rabatts («CHF 20 Rabatt», «20 CHF Gutschein»), nicht Mindestbestellwerte («ab 64 CHF»).
+const chf = (c) => { const s = `${c.discount_amount || ''} ${c.titel || ''}`; const m = s.match(/(?:CHF|Fr\.)\s?(\d{1,4})(?:[.,]-+|\.–)?\*?\s*(?:Rabatt|Gutschein|Gutschrift|Rabattcode|Willkommensrabatt|geschenkt|sparen)/i) || s.match(/(?<![\d.])(\d{1,4})(?:[.,]-+)?\s?(?:CHF|Franken|Fr\.)\*?\s*(?:Rabatt|Gutschein|Gutschrift)/i) || String(c.discount_amount || '').match(/^\s*CHF\s?(\d{1,4})\b/i); const v = m ? Number(m[1]) : 0; return v > 0 && v <= 1000 ? v : 0; };
+const freeShipping = (c) => /gratis\s?-?versand|versandkostenfrei|kostenlose[rn]?\s+(?:versand|lieferung)|gratis\s+lieferung|free shipping/i.test(`${c.discount_amount || ''} ${c.titel || ''}`);
 // Black Friday: Freitag nach dem 4. Donnerstag im November. Ab 1. Dezember zeigt die Seite das Folgejahr.
 const zurichParts = () => { const p = Object.fromEntries(new Intl.DateTimeFormat('en-CA', { timeZone: TZ, year: 'numeric', month: 'numeric', day: 'numeric' }).formatToParts(now()).map((x) => [x.type, Number(x.value)])); return p; };
 const bfDay = (y) => { const first = new Date(Date.UTC(y, 10, 1)).getUTCDay(); const firstThu = 1 + ((4 - first + 7) % 7); return firstThu + 21 + 1; };
@@ -55,8 +58,9 @@ const h2cls = 'text-2xl md:text-3xl font-bold text-gray-900 tracking-tight';
 const logoMark = (cls = 'h-7 md:h-9') => `<svg class="${cls} w-auto" viewBox="0 0 268 40" role="img" aria-label="SwissGutscheine – Gutscheine &amp; Rabattcodes Schweiz"><rect x="0" y="2" width="36" height="36" rx="7" fill="#e30613"/><text x="18" y="29.5" text-anchor="middle" font-family="Inter Variable, Inter, Arial, sans-serif" font-weight="900" font-size="25" fill="#fff">%</text><text x="44" y="30" font-family="Inter Variable, Inter, Arial, sans-serif" font-weight="800" font-size="27" letter-spacing="-0.5" fill="#111827">Swiss<tspan fill="#e30613">Gutscheine</tspan></text></svg>`;
 const logoMarkDark = () => logoMark('h-7').replace('fill="#111827"', 'fill="#ffffff"');
 
-const shopLogo = (shop, size = 'w-14 h-14', eager = false) => shop.logo
-  ? `<img src="${esc(shop.logo)}" alt="${esc(shop.name)} Logo" class="w-full h-full object-contain rounded" width="56" height="56" loading="${eager ? 'eager' : 'lazy'}" decoding="async">`
+// A1: Die Logos sind im Querformat 3:1 (300×100) und werden als WebP über /logo/<slug>.webp ausgeliefert.
+const shopLogo = (shop, size = '', eager = false) => shop.logo
+  ? `<img src="/logo/${esc(encodeURIComponent(shop.slug))}.webp" alt="${esc(shop.name)} Logo" class="w-full h-full object-contain" width="300" height="100" loading="${eager ? 'eager' : 'lazy'}" decoding="async">`
   : `<span class="w-full h-full flex items-center justify-center rounded bg-gray-50 text-gray-500 font-bold text-sm">${esc(shop.name.slice(0, 2).toUpperCase())}</span>`;
 
 const breadcrumbs = (items) => `<nav aria-label="Brotkrümelnavigation" class="mb-6"><ol class="flex flex-wrap items-center gap-1.5 text-sm text-gray-500">${items.map(([label, href], i) => (i < items.length - 1
@@ -72,6 +76,16 @@ const reportHref = (c) => {
 };
 
 const isCode = (c) => c.typ === 'code' && c.code;
+// B5: der konkreteste Vorteil eines Shops für Title und Description, z. B. «20% Rabattcode», «bis 50% Rabatt», «CHF 20 Rabatt», «Gratis Versand».
+export function shopAdvantage(coupons) {
+  const best = (list, f) => list.reduce((m, c) => Math.max(m, f(c)), 0);
+  const codes = coupons.filter(isCode);
+  const p = best(coupons, pct);
+  if (p) return best(codes, pct) === p ? `${p}% Rabattcode` : `bis ${p}% Rabatt`;
+  const v = best(coupons, chf);
+  if (v) return best(codes, chf) === v ? `CHF ${v} Rabattcode` : `bis CHF ${v} Rabatt`;
+  return coupons.some(freeShipping) ? 'Gratis Versand' : '';
+}
 // Strukturierte Daten: ein Gutschein als Offer des Shops (Deal-Seiten sind gesperrt, daher zeigt url auf die Shop-Seite).
 const offerLd = (c, shop = c.shop) => {
   const shopUrl = `${SITE()}/shop/${shop.slug}/`;
@@ -102,7 +116,7 @@ export function couponCard(c, { tall = true } = {}) {
   return `<article class="coupon group relative flex flex-col bg-white rounded-xl overflow-hidden transition-all duration-300 h-full ${tall ? 'min-h-[300px]' : ''} border border-gray-100 border-l-[6px] ${border} hover:shadow-xl hover:-translate-y-1" ${sortAttrs}>
 ${c.is_top_deal ? `<div class="absolute top-0 right-0 z-10"><div class="bg-yellow-400 text-yellow-900 text-xs font-bold px-3 py-1 rounded-bl-lg shadow-sm flex items-center gap-1">${icon('flame', 'w-3 h-3 fill-yellow-900')} TOP</div></div>` : ''}
 <div class="p-5 flex flex-col h-full gap-4">
-<div class="flex items-start justify-between gap-2"><div class="flex items-center gap-3 min-w-0"><a tabindex="-1" aria-hidden="true" class="block w-14 h-14 bg-white border border-gray-100 rounded-lg p-1 hover:border-green-500 transition-colors shadow-sm flex-shrink-0 overflow-hidden" href="/shop/${esc(c.shop.slug)}/">${shopLogo(c.shop)}</a><div class="min-w-0"><a class="text-xs font-bold text-gray-500 hover:text-green-600 uppercase tracking-wide block mb-0.5 truncate" href="/shop/${esc(c.shop.slug)}/">${esc(c.shop.name)}</a>${c.discount_amount && !/^\d+\s?%$/.test(c.discount_amount) ? `<span class="inline-block text-[11px] font-bold text-orange-700 bg-orange-100 px-1.5 py-0.5 rounded mr-1">${esc(c.discount_amount)}</span>` : ''}${isNew(c) ? '<span class="inline-block text-[11px] font-bold text-green-700 bg-green-100 px-1.5 py-0.5 rounded">NEU</span>' : ''}</div></div>
+<div class="flex items-start justify-between gap-2"><div class="flex items-center gap-3 min-w-0"><a tabindex="-1" aria-hidden="true" class="block w-24 h-12 bg-white border border-gray-100 rounded-lg p-1.5 hover:border-green-500 transition-colors shadow-sm flex-shrink-0 overflow-hidden" href="/shop/${esc(c.shop.slug)}/">${shopLogo(c.shop)}</a><div class="min-w-0"><a class="text-xs font-bold text-gray-500 hover:text-green-600 uppercase tracking-wide block mb-0.5 truncate" href="/shop/${esc(c.shop.slug)}/">${esc(c.shop.name)}</a>${c.discount_amount && !/^\d+\s?%$/.test(c.discount_amount) ? `<span class="inline-block text-[11px] font-bold text-orange-700 bg-orange-100 px-1.5 py-0.5 rounded mr-1">${esc(c.discount_amount)}</span>` : ''}${isNew(c) ? '<span class="inline-block text-[11px] font-bold text-green-700 bg-green-100 px-1.5 py-0.5 rounded">NEU</span>' : ''}</div></div>
 <button type="button" data-bookmark="${esc(c.id)}" aria-pressed="false" aria-label="Gutschein merken: ${esc(c.titel)}" class="shrink-0 w-9 h-9 rounded-full flex items-center justify-center transition-colors border border-gray-200 bg-white text-gray-400 hover:border-green-500 hover:bg-green-50 hover:text-green-600 ${c.is_top_deal ? 'mt-5' : ''}">${icon('bookmark', 'w-4 h-4')}</button></div>
 <div class="flex-1 min-h-[4rem]"><a class="block group-hover:text-green-700 transition-colors" href="${dealHref(c)}"><h3 class="text-base font-bold text-gray-900 leading-snug line-clamp-2" title="${esc(c.titel)}">${esc(c.titel)}</h3></a></div>
 <div class="pt-4 border-t border-dashed border-gray-200 mt-auto"><div class="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-xs text-gray-500 mb-4">${validity(c)}${checked(c)}</div>
@@ -165,7 +179,7 @@ export function renderLayout({ title, description, path, content: body, jsonLd =
 
 // ---------- Seiten ----------
 
-export function renderHome({ shops, categories, topDeals, couponCount }) {
+export function renderHome({ shops, categories, topDeals, latest = [], couponCount }) {
   const popular = [...shops].sort((a, b) => b.coupons.length - a.coupons.length).slice(0, 24);
   return {
     title: `Gutscheine & Rabattcodes Schweiz – ${monthYear()}`,
@@ -184,6 +198,7 @@ export function renderHome({ shops, categories, topDeals, couponCount }) {
 ${bfBanner()}
 <section class="border-b border-gray-100 bg-white"><div class="${container} py-8"><h2 class="sr-only">Kategorien</h2><div class="grid grid-cols-3 sm:grid-cols-5 lg:grid-cols-8 gap-x-2 gap-y-6">${categories.map((c) => `<a href="/kategorie/${esc(c.slug)}/" class="group flex flex-col items-center text-center gap-2"><span class="w-12 h-12 rounded-xl bg-gray-50 border border-gray-100 flex items-center justify-center text-gray-600 group-hover:bg-green-50 group-hover:text-green-600 group-hover:border-green-200 transition-colors">${icon(categoryIcon(c.icon), 'w-5 h-5')}</span><span class="text-xs font-medium text-gray-700 group-hover:text-green-700 leading-tight">${esc(c.name)}</span></a>`).join('')}</div></div></section>
 <section class="bg-gray-50"><div class="${container} py-14"><div class="flex flex-wrap items-end justify-between gap-4 mb-8"><div><h2 class="${h2cls}">Unsere Top-Deals</h2><p class="mt-1 text-gray-500">Von uns handverlesen für maximale Ersparnis.</p></div><a href="/top-deals/" class="font-semibold text-green-600 hover:underline inline-flex items-center gap-1">Alle Top-Deals ansehen ${icon('trending-up', 'w-4 h-4')}</a></div>${couponGrid(topDeals)}</div></section>
+${latest.length ? `<section class="bg-white border-b border-gray-100"><div class="${container} py-14"><div class="flex flex-wrap items-end justify-between gap-4 mb-8"><div><h2 class="${h2cls} flex items-center gap-2">${icon('sparkles', 'w-6 h-6 text-green-600')}Neu hinzugefügt</h2><p class="mt-1 text-gray-500">Die zuletzt erfassten Gutscheine und Aktionen.</p></div><a href="/neue-gutscheine/" class="font-semibold text-green-600 hover:underline inline-flex items-center gap-1">Alle neuen Gutscheine ${icon('arrow-right', 'w-4 h-4')}</a></div>${couponGrid(latest)}</div></section>` : ''}
 ${newsletterBox('home')}
 <section class="bg-white"><div class="${container} py-14"><div class="flex items-end justify-between gap-4 mb-8"><h2 class="${h2cls}">Beliebte Shops in der Schweiz</h2><a href="/alle-shops/" class="font-semibold text-green-600 hover:underline inline-flex items-center gap-1">Alle Shops ${icon('arrow-right', 'w-4 h-4')}</a></div>${shopGrid(popular)}</div></section>
 <section class="bg-gray-50 border-t border-gray-100"><div class="max-w-4xl mx-auto px-4 py-14"><p class="text-xs font-bold uppercase tracking-widest text-green-600">Redaktioneller Content</p><h2 class="mt-2 ${h2cls}">Wie Sie mit Gutscheinen in der Schweiz am besten sparen</h2>
@@ -244,7 +259,7 @@ ${(content.categoryTips[cat.slug] || []).length ? `<section class="mt-10 bg-whit
 ${cat.text_lang ? `<section class="mt-12 rounded-xl bg-white border border-gray-200 p-6 md:p-8 prose-sg"><h2>${esc(cat.name)} Gutscheine: Das sollten Sie wissen</h2>${safeHtml(cat.text_lang)}</section>` : ''}
 <section class="mt-12"><h2 class="text-xl font-bold text-gray-900 mb-4">Weitere Kategorien</h2><div class="flex flex-wrap gap-2">${categories.filter((c) => c.slug !== cat.slug).map((c) => `<a href="/kategorie/${esc(c.slug)}/" class="inline-flex items-center gap-1.5 px-3 py-2 rounded-full bg-white border border-gray-200 text-sm font-medium text-gray-700 hover:border-green-500 hover:text-green-700">${icon(categoryIcon(c.icon), 'w-4 h-4')}${esc(c.name)}</a>`).join('')}</div></section></div>
 <aside class="space-y-6">${cat.intro_kurz ? `<div class="rounded-xl bg-white border border-gray-200 p-5"><h2 class="font-bold text-gray-900">Über ${esc(cat.name)}</h2><p class="mt-2 text-sm text-gray-600">${esc(cat.intro_kurz)}</p></div>` : ''}
-<div class="rounded-xl bg-white border border-gray-200 p-5"><h2 class="font-bold text-gray-900 mb-3">Top Shops für ${esc(cat.name)}</h2><ul class="space-y-2">${topShops.map((s) => `<li><a href="/shop/${esc(s.slug)}/" class="flex items-center gap-3 rounded-lg p-2 hover:bg-gray-50"><span class="w-10 h-10 border border-gray-100 rounded-md p-1 bg-white shrink-0">${shopLogo(s)}</span><span class="flex-1 min-w-0"><span class="block text-sm font-semibold text-gray-900 truncate">${esc(s.name)}</span><span class="block text-xs text-gray-500">${s.coupons.length} Deals</span></span></a></li>`).join('')}</ul></div></aside></div></div></div>`
+<div class="rounded-xl bg-white border border-gray-200 p-5"><h2 class="font-bold text-gray-900 mb-3">Top Shops für ${esc(cat.name)}</h2><ul class="space-y-2">${topShops.map((s) => `<li><a href="/shop/${esc(s.slug)}/" class="flex items-center gap-3 rounded-lg p-2 hover:bg-gray-50"><span class="w-[72px] h-9 border border-gray-100 rounded-md p-1 bg-white shrink-0">${shopLogo(s)}</span><span class="flex-1 min-w-0"><span class="block text-sm font-semibold text-gray-900 truncate">${esc(s.name)}</span><span class="block text-xs text-gray-500">${s.coupons.length} Deals</span></span></a></li>`).join('')}</ul></div></aside></div></div></div>`
   };
 }
 
@@ -260,7 +275,8 @@ export function renderShop(shop, data) {
   const votes = Number(shop.review_count || 0);
   const rating = votes >= MIN_VOTES ? Number(shop.rating || 0) : 0;
   const similar = data.shops.filter((s) => s.id !== shop.id && s.coupons.length && s.standard_kategorien.some((k) => shop.standard_kategorien.includes(k))).sort((a, b) => b.coupons.length - a.coupons.length).slice(0, 6);
-  const description = `${shop.name} Gutscheine: ${n} aktuelle Angebote${max ? `, bis zu ${max}% Rabatt` : ''}. Für die Schweiz aktualisiert, zuletzt aktualisiert am ${dateLong(lastUpdate)}.`;
+  const advantage = shopAdvantage(shop.coupons);
+  const description = `${shop.name} Gutscheine: ${n} aktuelle Angebote${advantage ? `, darunter ${advantage}` : ''}. Für die Schweiz aktualisiert, zuletzt am ${dateLong(lastUpdate)}.`;
   const jsonLd = [
     { '@context': 'https://schema.org', '@type': 'CollectionPage', '@id': `${SITE()}${path}#webpage`, url: `${SITE()}${path}`, name: `${shop.name} Gutscheine & Rabattcodes`, inLanguage: 'de-CH', isPartOf: { '@id': `${SITE()}/#website` }, dateModified: new Date(lastUpdate).toISOString(), ...(n ? { mainEntity: offerListLd(`Aktuelle ${shop.name} Gutscheine`, `${SITE()}${path}`, shop.coupons) } : {}) },
     breadcrumbLd(crumbs)
@@ -271,10 +287,10 @@ export function renderShop(shop, data) {
   if (cards.length > 5) cards.splice(5, 0, `<div class="sm:col-span-2">${codeAlarm(shop)}</div>`);
   const tile = (bg, ic, big, small) => `<div class="rounded-xl ${bg} p-4 flex items-start gap-3">${ic}<div><p class="text-xl font-bold text-gray-900 leading-none">${big}</p><p class="mt-1 text-xs text-gray-500">${small}</p></div></div>`;
   return {
-    title: `${shop.name} Gutschein ${monthYear()}${max ? `: bis ${max}% Rabatt` : `: ${n} Angebote`}`,
+    title: `${shop.name} Gutschein ${monthYear()}: ${advantage || (n ? `${n} Angebote` : 'aktuelle Aktionen')}`,
     description, path, jsonLd, noindex: n === 0,
     content: `<div class="bg-gray-50"><div class="${container} py-8">${breadcrumbs(crumbs)}
-<section class="rounded-2xl bg-white border border-gray-200 p-5 md:p-8 shadow-sm"><div class="flex flex-col sm:flex-row gap-5 sm:items-center"><div class="w-20 h-20 md:w-24 md:h-24 border border-gray-100 rounded-xl p-2 bg-white shadow-sm shrink-0">${shopLogo(shop, '', true)}</div><div class="min-w-0"><div class="flex flex-wrap items-center gap-3"><h1 class="text-2xl md:text-3xl font-black tracking-tight text-gray-900">${esc(shop.name)} Gutscheine &amp; Rabattcodes</h1><span class="inline-flex items-center gap-1 text-xs font-semibold text-green-700 bg-green-50 border border-green-200 rounded-full px-2 py-0.5">${icon('badge-check', 'w-3.5 h-3.5')} Aktualisiert</span></div>
+<section class="rounded-2xl bg-white border border-gray-200 p-5 md:p-8 shadow-sm"><div class="flex flex-col sm:flex-row gap-5 sm:items-center"><div class="w-48 h-20 md:w-60 md:h-24 border border-gray-100 rounded-xl p-3 bg-white shadow-sm shrink-0">${shopLogo(shop, '', true)}</div><div class="min-w-0"><div class="flex flex-wrap items-center gap-3"><h1 class="text-2xl md:text-3xl font-black tracking-tight text-gray-900">${esc(shop.name)} Gutscheine &amp; Rabattcodes</h1><span class="inline-flex items-center gap-1 text-xs font-semibold text-green-700 bg-green-50 border border-green-200 rounded-full px-2 py-0.5">${icon('badge-check', 'w-3.5 h-3.5')} Aktualisiert</span></div>
 <div class="js-rating mt-2 inline-flex items-center gap-2 bg-yellow-50 rounded-lg px-2 py-1" data-shop="${esc(shop.id)}"><div class="flex">${stars(rating)}</div><span class="js-rating-value font-bold text-gray-900">${rating ? rating.toFixed(1) : ''}</span><span class="js-rating-votes text-sm text-gray-500">${rating ? `(${votes} Stimmen)` : 'Noch keine Bewertung – jetzt bewerten'}</span></div><p class="js-rating-msg text-xs text-gray-500 mt-1" aria-live="polite"></p></div></div>
 <div class="mt-6 grid grid-cols-2 lg:grid-cols-4 gap-3">${tile('bg-green-50', icon('circle-check', 'w-5 h-5 text-green-600 mt-0.5'), n, 'aktive Angebote')}${tile('bg-orange-50', icon('sparkle', 'w-5 h-5 text-orange-500 mt-0.5'), max ? `${max}%` : '–', 'höchster Rabatt')}${tile('bg-gray-50', icon('calendar', 'w-5 h-5 text-gray-500 mt-0.5'), dateLong(lastUpdate), 'zuletzt aktualisiert')}${tile('bg-yellow-50', icon('star', 'w-5 h-5 text-yellow-500 mt-0.5'), rating ? rating.toFixed(1) : '–', rating ? `${votes} Stimmen` : 'noch zu wenige Stimmen')}</div>${bfLink()}</section>
 <div class="mt-8 grid grid-cols-1 lg:grid-cols-[1fr_340px] gap-8"><div>
@@ -287,7 +303,7 @@ ${codeAlarm(shop, true)}
 ${shop.wichtige_links.length ? `<div class="rounded-xl bg-white border border-gray-200 p-5"><h2 class="font-bold text-gray-900 mb-2">Wichtige Links</h2><ul class="space-y-1">${shop.wichtige_links.map((l) => `<li><a href="${esc(l.url)}" target="_blank" rel="nofollow sponsored noopener" class="flex items-center justify-between gap-2 text-sm text-gray-700 hover:text-green-700 py-1.5">${esc(l.label)}${icon('external-link', 'w-3.5 h-3.5 text-gray-400 shrink-0')}</a></li>`).join('')}</ul></div>` : ''}
 ${shop.faq.length ? `<div class="rounded-xl bg-white border border-gray-200 p-5"><h2 class="font-bold text-gray-900 mb-2">Häufige Fragen zu ${esc(shop.name)} Gutscheinen</h2>${shop.faq.map((f, i) => `<details class="border-b border-gray-100 last:border-0 py-2"${i === 0 ? ' open' : ''}><summary class="cursor-pointer text-sm font-semibold text-gray-900">${esc(f.frage)}</summary><p class="mt-2 text-sm text-gray-600">${esc(stripTags(f.antwort))}</p></details>`).join('')}</div>` : ''}
 ${isNovember() ? `<div class="rounded-xl bg-gray-900 text-gray-200 p-5"><h2 class="font-bold text-white">${esc(shop.name)} am Black Friday ${bfInfo().year}</h2><p class="mt-2 text-sm">${esc(shop.name)} führt aktuell ${n} aktive Angebote auf SwissGutscheine${max ? `, das höchste davon mit ${max}%` : ''}. Black Friday ist ${bfInfo().year} am ${esc(bfInfo().content.termine[2][1])}; die Black Week läuft ab dem ${bfInfo().weekStart}. November.</p><a href="/black-friday/" class="mt-3 inline-block text-sm font-semibold text-green-400 hover:underline">Alle Black-Friday-Termine und Angebote</a></div>` : ''}
-${similar.length ? `<div class="rounded-xl bg-white border border-gray-200 p-5"><h2 class="text-xs font-bold uppercase tracking-wide text-gray-500 mb-3">Ähnliche Shops</h2><ul class="space-y-1">${similar.map((s) => `<li><a href="/shop/${esc(s.slug)}/" class="flex items-center gap-3 rounded-lg p-2 hover:bg-gray-50"><span class="w-9 h-9 border border-gray-100 rounded-md p-1 bg-white shrink-0">${shopLogo(s)}</span><span class="flex-1 text-sm font-semibold text-gray-900 truncate">${esc(s.name)}</span><span class="text-xs text-gray-500">${s.coupons.length} Deals</span></a></li>`).join('')}</ul></div>` : ''}
+${similar.length ? `<div class="rounded-xl bg-white border border-gray-200 p-5"><h2 class="text-xs font-bold uppercase tracking-wide text-gray-500 mb-3">Ähnliche Shops</h2><ul class="space-y-1">${similar.map((s) => `<li><a href="/shop/${esc(s.slug)}/" class="flex items-center gap-3 rounded-lg p-2 hover:bg-gray-50"><span class="w-[72px] h-9 border border-gray-100 rounded-md p-1 bg-white shrink-0">${shopLogo(s)}</span><span class="flex-1 text-sm font-semibold text-gray-900 truncate">${esc(s.name)}</span><span class="text-xs text-gray-500">${s.coupons.length} Deals</span></a></li>`).join('')}</ul></div>` : ''}
 </aside></div></div></div>`
   };
 }
@@ -304,7 +320,7 @@ export function renderDeal(c, data) {
     description: truncate(`${c.titel} bei ${shop.name}. ${stripTags(c.beschreibung || '')}`, 158),
     path, noindex: true, jsonLd: [breadcrumbLd(crumbs), { "@context": "https://schema.org", ...offerLd(c, shop) }],
     content: `<div class="bg-gray-50"><div class="max-w-3xl mx-auto px-4 py-8">${breadcrumbs(crumbs)}
-<article class="rounded-2xl bg-white border border-gray-200 shadow-sm p-6 md:p-10 text-center"><a href="/shop/${esc(shop.slug)}/" class="inline-block w-20 h-20 rounded-full border border-gray-100 p-3 shadow-sm bg-white">${shopLogo(shop, '', true)}</a>
+<article class="rounded-2xl bg-white border border-gray-200 shadow-sm p-6 md:p-10 text-center"><a href="/shop/${esc(shop.slug)}/" class="inline-block w-48 h-20 rounded-xl border border-gray-100 p-3 shadow-sm bg-white">${shopLogo(shop, '', true)}</a>
 <h1 class="mt-4 text-2xl md:text-3xl font-black tracking-tight text-gray-900">${esc(c.titel)}</h1>${c.beschreibung ? `<p class="mt-3 text-gray-600 max-w-xl mx-auto">${esc(c.beschreibung)}</p>` : ''}
 ${code ? `<div class="mt-6 max-w-sm mx-auto rounded-xl bg-gray-50 border border-gray-200 p-5"><p class="text-xs font-semibold text-gray-500 uppercase tracking-wide">Gutscheincode</p><button type="button" data-copy="${esc(c.code)}" data-go="${esc(c.id)}" class="mt-2 inline-flex px-4 py-2 border-2 border-dashed border-green-500 bg-green-50 rounded-lg text-2xl font-mono font-bold text-green-800 tracking-wider">${esc(c.code)}</button><p class="js-copy-msg mt-2 text-[11px] text-gray-400" aria-live="polite">Klicken zum Kopieren &amp; Shop öffnen</p></div>
 <button type="button" data-copy="${esc(c.code)}" data-go="${esc(c.id)}" class="mt-6 btn-primary h-12 px-8">Code kopieren und zu ${esc(shop.name)} ${icon('external-link', 'w-4 h-4')}</button>`
@@ -317,12 +333,13 @@ ${cats.length ? `<section class="mt-10"><h2 class="text-xl font-bold text-gray-9
   };
 }
 
-export function renderSearch(query, shops, coupons) {
+export function renderSearch(query, shops, coupons, fuzzy = false) {
   return {
     title: query ? `Suche: ${query} | SwissGutscheine` : 'Gutscheine suchen | SwissGutscheine',
     description: 'Suche nach Schweizer Onlineshops und passenden Gutscheinen.', path: '/suche/', noindex: true,
     content: `<div class="bg-gray-50"><div class="${container} py-10"><h1 class="text-3xl font-black tracking-tight text-gray-900">${query ? `Ergebnisse für «${esc(query)}»` : 'Gutscheine suchen'}</h1>
 <form action="/suche/" method="get" role="search" class="mt-5 max-w-xl flex gap-2"><label class="sr-only" for="q-page">Suchbegriff</label><input id="q-page" name="q" type="search" value="${esc(query)}" class="flex-1 h-11 rounded-full border border-gray-300 px-5 focus:outline-none focus:ring-2 focus:ring-green-500"><button class="h-11 px-6 rounded-full bg-green-600 text-white font-bold hover:bg-green-700">Suchen</button></form>
+${fuzzy ? `<p class="mt-6 rounded-lg bg-yellow-50 border border-yellow-200 px-4 py-3 text-gray-700">Keine exakten Treffer für «${esc(query)}». Meinten Sie ${shops.slice(0, 3).map((s) => `<a class="font-semibold text-green-700 hover:underline" href="/shop/${esc(s.slug)}/">${esc(s.name)}</a>`).join(', ')}?</p>` : ''}
 ${query ? `<section class="mt-10"><h2 class="text-xl font-bold text-gray-900 mb-4">${shops.length} Shops</h2>${shops.length ? shopGrid(shops.slice(0, 24)) : '<p class="text-gray-500">Keine passenden Shops gefunden.</p>'}</section><section class="mt-10"><h2 class="text-xl font-bold text-gray-900 mb-4">${coupons.length} Angebote</h2>${couponGrid(coupons.slice(0, 40))}</section>` : ''}</div></div>`
   };
 }
@@ -348,13 +365,22 @@ export function renderFaq() {
   };
 }
 
+// R4: Redaktionsbox. Platzhalter-Angaben erscheinen nie auf einer indexierbaren (Live-)Website.
+function redaktionBox() {
+  const r = content.redaktion;
+  if (!r || (r.platzhalter && process.env.ALLOW_INDEXING === 'true')) return '';
+  return `<h2>Redaktion</h2></div><div class="mt-2 flex flex-col sm:flex-row gap-5 items-start rounded-xl border border-gray-200 bg-gray-50 p-5"><img src="${esc(r.bild)}" alt="${esc(r.name)}" width="96" height="96" class="w-24 h-24 rounded-full object-cover shrink-0" loading="lazy"><div><p class="text-lg font-bold text-gray-900">${esc(r.name)}</p><p class="text-sm font-semibold text-green-700">${esc(r.rolle)}</p>${r.text.map((t) => `<p class="mt-2 text-sm text-gray-700 leading-relaxed">${esc(t).replace('Impressum', '<a href="/impressum/" class="text-green-600 font-semibold hover:underline">Impressum</a>')}</p>`).join('')}</div></div><div class="prose-sg mt-6">`;
+}
+
 export function renderUeberUns(stats) {
+  const r = content.redaktion;
+  const person = r && !r.platzhalter ? [{ '@context': 'https://schema.org', '@type': 'Person', name: r.name, jobTitle: r.rolle, image: `${SITE()}${r.bild}`, worksFor: { '@type': 'Organization', name: 'SwissGutscheine', url: `${SITE()}/` } }] : [];
   return {
     title: 'Über SwissGutscheine: So entstehen unsere Angebote',
     description: 'So entstehen die Angebote auf SwissGutscheine: automatischer Import aus Partnernetzwerken, Stichproben, handverlesene Top-Deals – und unsere Finanzierung.',
-    path: '/ueber-uns/', jsonLd: [breadcrumbLd([['Home', '/'], ['Über uns', '/ueber-uns/']])],
+    path: '/ueber-uns/', jsonLd: [breadcrumbLd([['Home', '/'], ['Über uns', '/ueber-uns/']]), ...person],
     content: staticShell('Über uns', '/ueber-uns/', `<h1 class="text-3xl md:text-4xl font-black tracking-tight text-gray-900">Über SwissGutscheine</h1><p class="mt-2 text-sm text-gray-500">Zuletzt aktualisiert am ${dateLong(Date.now())}</p><div class="mt-6 prose-sg">${content.ueberUns}
-<h2>Zahlen zur Website</h2></div><div class="grid grid-cols-3 gap-3 mt-2">${[[stats.shops, 'Onlineshops'], [stats.coupons, 'aktive Angebote'], [stats.codes, 'davon mit Gutscheincode']].map(([v, l]) => `<div class="rounded-xl bg-green-50 p-4 text-center"><p class="text-2xl md:text-3xl font-black text-green-700">${v}</p><p class="text-xs text-gray-600 mt-1">${l}</p></div>`).join('')}</div><div class="prose-sg mt-4"><p class="text-sm text-gray-500">Stand: ${dateLong(Date.now())}. Die Angebote werden mehrmals täglich abgeglichen.</p><p>Weiter geht es bei den <a href="/top-deals/">Top-Deals</a>, in der Übersicht <a href="/alle-shops/">aller Shops</a> oder in den <a href="/faq/">häufigen Fragen</a>.</p></div>`)
+${redaktionBox()}<h2>Zahlen zur Website</h2></div><div class="grid grid-cols-3 gap-3 mt-2">${[[stats.shops, 'Onlineshops'], [stats.coupons, 'aktive Angebote'], [stats.codes, 'davon mit Gutscheincode']].map(([v, l]) => `<div class="rounded-xl bg-green-50 p-4 text-center"><p class="text-2xl md:text-3xl font-black text-green-700">${v}</p><p class="text-xs text-gray-600 mt-1">${l}</p></div>`).join('')}</div><div class="prose-sg mt-4"><p class="text-sm text-gray-500">Stand: ${dateLong(Date.now())}. Die Angebote werden mehrmals täglich abgeglichen.</p><p>Weiter geht es bei den <a href="/top-deals/">Top-Deals</a>, in der Übersicht <a href="/alle-shops/">aller Shops</a> oder in den <a href="/faq/">häufigen Fragen</a>.</p></div>`)
   };
 }
 
